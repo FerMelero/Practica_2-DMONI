@@ -1,0 +1,438 @@
+Práctica 2: Observabilidad integral de una aplicación
+Contexto empresarial
+
+TechSolutions S.A. ya tiene en producción el prototipo de gestión de citas médicas que desplegasteis en la Práctica 1 (frontend, backend y base de datos), pero nadie sabe qué le pasa cuando falla: los clientes avisan antes que el equipo técnico.
+
+La dirección os encarga ahora, como equipo de operaciones, dotar a la aplicación de observabilidad completa: métricas, logs y trazas, enlazados entre sí, con alertas que avisen antes de que el usuario lo note. Podéis partir de vuestra propia aplicación de la Práctica 1 o crear una API nueva equivalente (Python/Flask o Node.js/Express) con, al menos, un backend y una base de datos.
+Objetivos y contenidos que cubre
+
+La práctica integra lo visto en los temas 3 y 9 a 13: se construye un entorno reproducible con Docker Compose y se observa con las tres señales.
+
+Bloque
+	
+
+Tema
+	
+
+Qué se demuestra
+
+Entorno
+	
+
+3. Docker y Docker Compose
+	
+
+Todo el sistema arranca con un único comando
+
+Métricas y alertas
+	
+
+9 y 10. Prometheus, Grafana y Alertmanager
+	
+
+Métricas propias, dashboard y alertas que se disparan
+
+Logs
+	
+
+11. Centralización de logs
+	
+
+Logs estructurados en Loki mediante Fluent Bit
+
+Trazas
+	
+
+12. Tracing con OpenTelemetry y Jaeger
+	
+
+Una petición seguida a través de varios servicios
+
+Buenas prácticas
+	
+
+13. Buenas prácticas de monitorización y despliegue cloud
+	
+
+Golden Signals, nombres, cardinalidad, retención y calidad de las alertas
+
+Al terminar, el equipo debe ser capaz de explicar un incidente de principio a fin: qué alerta saltó, qué traza localizó el servicio culpable y qué log explicó la causa.
+Requisitos técnicos obligatorios
+
+Todo debe levantarse con docker compose up -d --build y funcionar sin pasos manuales adicionales.
+A. Aplicación y entorno (tema 3)
+
+    Al menos dos servicios de aplicación que se llamen entre sí por HTTP (por ejemplo frontend → backend) más la base de datos. Es imprescindible para obtener una traza distribuida.
+    Un único docker-compose.yml, con configuración por variables de entorno (.env; entregad un .env.example, nunca contraseñas reales).
+    Healthchecks en la aplicación y en la base de datos, y volúmenes con nombre para los datos de Prometheus, Loki y Grafana.
+
+B. Métricas y dashboards (temas 9 y 10)
+
+    El backend expone /metrics con, como mínimo, http_requests_total (etiquetas method, route, status), http_request_duration_seconds (histograma) y una métrica de negocio propia (por ejemplo appointments_created_total).
+    Prometheus recoge como mínimo cuatro targets en estado UP: la aplicación, el propio Prometheus, node-exporter y cAdvisor.
+    Grafana se configura como código (provisioning): fuente de datos y dashboards en ficheros del repositorio, de modo que un docker compose up en un equipo limpio ya muestra los paneles.
+    El dashboard principal usa una variable (servicio o instancia) y umbrales con colores en los paneles que lo necesiten.
+
+C. Alertas (tema 10)
+
+    Como mínimo cuatro reglas en Prometheus: AppDown, HighErrorRate (más del 5 % de 5xx en 5 min), HighLatency (p95 por encima de 500 ms) y una de saturación (CPU o memoria).
+    Cada regla lleva for, una etiqueta severity y las anotaciones summary y runbook (qué mirar primero y en qué panel).
+    Alertmanager agrupa los avisos y los entrega a un receptor real (webhook local, correo, Slack o Telegram). Al menos una alerta debe dispararse durante la práctica.
+
+D. Logs (tema 11)
+
+    La aplicación escribe logs JSON por stdout con ts, level, service, msg, trace_id y span_id, más route y status cuando proceda.
+    Fluent Bit recoge los logs y los envía a Loki con pocas labels de baja cardinalidad (por ejemplo app y env). trace_id, identificadores de usuario y URLs completas no pueden ser labels.
+    Los logs no contienen datos personales de pacientes (nombre, correo, documento): se omiten o se enmascaran.
+    El dashboard incluye dos paneles de Loki: volumen de logs por nivel y tasa de errores por servicio.
+
+E. Trazas (tema 12)
+
+    Instrumentación con OpenTelemetry: automática (opentelemetry-instrument o el equivalente en Node.js) más al menos un span manual con atributos de negocio (por ejemplo, appointment.type).
+    Envío por OTLP a Jaeger v2, directamente o a través de un Collector. Cada servicio tiene su propio service.name.
+    Una misma traza debe recorrer al menos dos servicios de aplicación. Los errores se marcan con estado ERROR y record_exception.
+
+F. Correlación entre señales
+
+    El trace_id de cada log coincide con el de su traza.
+    Grafana tiene un derived field en la fuente de datos de Loki que enlaza un log con su traza en Jaeger. Debe poder demostrarse: de un log de error, un clic lleva a la cascada de esa petición.
+
+G. Buenas prácticas (tema 13)
+
+    Golden Signals: un dashboard con latencia (p50, p95, p99), tráfico, errores y saturación, con títulos claros y unidades.
+    Nombres y cardinalidad: métricas con la convención <namespace>_<nombre>_<unidad> y ninguna etiqueta con valores ilimitados (user_id, correo, trace_id, rutas con identificadores: usad la ruta plantilla /citas/{id}).
+    Retención: valores de retención elegidos y justificados para Prometheus y para Loki.
+    Objetivo de servicio: un indicador con su objetivo (por ejemplo, el 99 % de las peticiones por debajo de 500 ms), con la consulta PromQL que lo mide.
+    Muestreo: 100 % de trazas en desarrollo y una propuesta razonada para producción (cabeza o cola, porcentaje).
+    Seguridad: contraseña de Grafana distinta de la de fábrica y ningún secreto en el repositorio.
+
+Estructura del repositorio y puertos
+
+La estructura es orientativa; lo obligatorio es que se entienda y que el entorno arranque con un comando.
+
+practica2/
+  docker-compose.yml
+  .env.example
+  README.md
+  app/                      código de los servicios (backend, frontend...)
+  prometheus/               prometheus.yml, alert.rules.yml
+  alertmanager/             alertmanager.yml
+  fluent-bit/               fluent-bit.conf
+  grafana/
+    provisioning/           datasources/ y dashboards/
+    dashboards/             JSON de los dashboards
+  otel-collector/           (opcional) configuración del Collector
+  docs/                     capturas e informe del incidente
+
+Puertos habituales, para que la corrección sea rápida. Si cambiáis alguno, indicadlo en el README.
+
+Servicio
+	
+
+Puerto
+	
+
+Uso
+
+Aplicación (entrada)
+	
+
+8080
+	
+
+Punto de entrada de las peticiones
+
+Prometheus
+	
+
+9090
+	
+
+Targets, reglas y alertas
+
+Alertmanager
+	
+
+9093
+	
+
+Alertas recibidas
+
+Grafana
+	
+
+3000
+	
+
+Dashboards y Explore
+
+Loki
+	
+
+3100
+	
+
+API de logs
+
+Jaeger (UI)
+	
+
+16686
+	
+
+Búsqueda de trazas
+
+OTLP HTTP / gRPC
+	
+
+4318 / 4317
+	
+
+Entrada de trazas
+Simulación de incidente
+
+Vuestro entorno debe poder provocar fallos a demanda (por ejemplo, variables ERROR_RATE y LATENCY_MS o un endpoint de pruebas protegido). Con él, reproducid un incidente real y documentadlo en docs/incidente.md, de una página como máximo.
+
+    Estado normal: captura del dashboard con tráfico sano (genera carga con un bucle de curl o con una herramienta de carga).
+    Inyección: activad errores 5xx y latencia alta en un servicio concreto, y anotad la hora de inicio.
+    Detección: qué alerta saltó, cuánto tardó desde el inicio y qué panel cambió.
+    Localización: trace_id de una traza afectada y qué span concreto causa el problema.
+    Causa: la línea de log que lo explica, alcanzada desde Grafana con el enlace a la traza.
+    Recuperación: qué hicisteis, cuánto tardó en resolverse la alerta y qué mejoraríais en la monitorización para detectarlo antes.
+
+Entregables
+
+Un único archivo .zip o .tar con el proyecto completo (sin la carpeta node_modules, entornos virtuales ni secretos), que contenga:
+
+    Código de la aplicación y docker-compose.yml funcional.
+    Configuración de Prometheus (con reglas), Alertmanager, Fluent Bit y Grafana (provisioning y dashboards en JSON).
+    README.md con: cómo lanzar el entorno, qué se monitoriza (métricas, logs y trazas), qué alertas hay y por qué, y una sección «Decisiones» que justifique cardinalidad, retención, objetivo de servicio y muestreo.
+    docs/incidente.md con el informe del incidente simulado.
+    Capturas en docs/:
+
+    Targets de Prometheus en estado UP.
+    Dashboard de Golden Signals con datos.
+    Alerta activa en Prometheus y recibida en Alertmanager.
+    Explore de Loki con una consulta LogQL de errores.
+    Cascada de una traza en Jaeger con más de un servicio.
+    El salto desde un log a su traza en Grafana.
+
+Lista de verificación
+
+Antes de entregar, comprobad cada línea en un entorno limpio (docker compose down -v y de nuevo docker compose up -d --build). La corrección repetirá estas comprobaciones.
+
+Qué se comprueba
+	
+
+Comando
+	
+
+Resultado esperado
+
+Contenedores en marcha
+	
+
+docker compose ps
+	
+
+Todos en running y los healthchecks en healthy
+
+Métricas de la app
+	
+
+curl -s localhost:8080/metrics | grep http_requests_total
+	
+
+Series con method, route y status (ajustad el puerto al de vuestro backend)
+
+Targets de Prometheus
+	
+
+curl -s localhost:9090/api/v1/targets
+	
+
+Al menos 4 targets con "health":"up"
+
+Reglas de alerta
+	
+
+curl -s localhost:9090/api/v1/rules
+	
+
+Las 4 reglas cargadas
+
+Alertas en Alertmanager
+	
+
+curl -s localhost:9093/api/v2/alerts
+	
+
+Tras el incidente, al menos una alerta activa
+
+Logs en Loki
+	
+
+curl -s localhost:3100/loki/api/v1/labels
+	
+
+Aparecen las labels app y env y ninguna de alta cardinalidad
+
+Trazas en Jaeger
+	
+
+curl -s localhost:16686/api/services
+	
+
+Aparecen todos los servicios de la aplicación
+
+Fuentes de datos de Grafana
+	
+
+curl -s -u admin:<contraseña> localhost:3000/api/datasources
+	
+
+Prometheus, Loki y Jaeger ya creados por provisioning
+
+Correlación
+	
+
+En Grafana: Explore → Loki → un log de error → enlace TraceID
+	
+
+Se abre la traza correcta en Jaeger
+Rúbrica de evaluación
+
+La nota sale de ocho criterios que suman el 100 %. Las ampliaciones suman como máximo 1 punto extra sobre 10.
+
+Criterio (peso)
+	
+
+Excelente (9-10)
+	
+
+Notable (7-8)
+	
+
+Aprobado (5-6)
+	
+
+Insuficiente (<5)
+
+Entorno y reproducibilidad (10 %)
+	
+
+Arranca con un comando en un equipo limpio, con healthchecks y .env.example
+	
+
+Arranca con un comando, sin healthchecks
+	
+
+Requiere algún paso manual
+	
+
+No arranca
+
+Métricas, dashboards y provisioning (15 %)
+	
+
+Métricas propias y de negocio, 4+ targets UP, dashboard con variable cargado automáticamente
+	
+
+Dashboard correcto pero cargado a mano
+	
+
+Métricas básicas y dashboard mínimo
+	
+
+Sin métricas o sin dashboard
+
+Alertas (10 %)
+	
+
+4+ reglas con for, severidad y runbook; entrega real y alerta disparada
+	
+
+Reglas correctas, entrega parcial
+	
+
+Reglas básicas sin entrega
+	
+
+Sin alertas operativas
+
+Logs (15 %)
+	
+
+JSON con trace_id, labels de baja cardinalidad, paneles LogQL y sin datos personales
+	
+
+JSON y Loki correctos con algún fallo de labels
+	
+
+Logs llegan a Loki sin estructura útil
+	
+
+No llegan a Loki
+
+Trazas (15 %)
+	
+
+Auto y manual con atributos, traza que cruza 2+ servicios y errores marcados
+	
+
+Traza distribuida sin span manual
+	
+
+Traza en un solo servicio
+	
+
+Sin trazas
+
+Correlación (10 %)
+	
+
+Del log a la traza con un clic, configurado por provisioning
+	
+
+Funciona pero configurado a mano
+	
+
+Solo coinciden los identificadores
+	
+
+No hay correlación
+
+Buenas prácticas y decisiones (15 %)
+	
+
+Golden Signals, nombres, cardinalidad, retención, objetivo y muestreo justificados
+	
+
+Cubre la mayoría con justificación parcial
+	
+
+Cubre algunas sin justificar
+	
+
+No se aplican
+
+Incidente y documentación (10 %)
+	
+
+Informe completo que recorre alerta → traza → log y README reproducible
+	
+
+Informe correcto con huecos menores
+	
+
+Informe breve o README incompleto
+	
+
+Sin informe
+Ampliaciones opcionales (hasta 1 punto extra)
+
+    Un OpenTelemetry Collector entre la aplicación y Jaeger, con muestreo probabilístico y procesador batch (tema 12).
+    Alertas sobre logs en Loki (reglas del ruler) o un panel de logs con Trace to logs desde Jaeger.
+    Variante de centralización con Elasticsearch y Kibana en lugar de Loki (tema 11).
+    Despliegue de la pila de observabilidad en Kubernetes con Helm (temas 4 a 6), documentando las diferencias respecto a Compose.
+
