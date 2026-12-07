@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+httpx
+prometheus-client
+opentelemetry-distro
+opentelemetry-exporter-otlp-proto-http

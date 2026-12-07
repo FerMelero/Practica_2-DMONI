@@ -1,4 +1,31 @@
+# SmartCampus + observabilidad. Arranque: docker compose up -d --build
+#
+# Flujo de una petición:  cliente -> gateway (:8080) -> backend (:8000) -> database
+# Trazas: gateway y backend -> OTLP -> jaeger (:16686 UI)
+#
+# La pila de métricas y logs (Prometheus, Grafana, Loki...) va en la sección
+# "observabilidad". Detalles en el README.
+
+x-otel-env: &otel-env
+  APP_ENV: ${APP_ENV:-development}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_METRICS_EXPORTER: none
+  OTEL_LOGS_EXPORTER: none
+  # Muestreo: 100 % en desarrollo (OTEL_TRACES_SAMPLER_ARG=1.0). Ver README, "Decisiones".
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${APP_ENV:-development}
+  # /metrics y /health no generan trazas (ruido)
+  OTEL_PYTHON_FASTAPI_EXCLUDED_URLS: "metrics,health"
+  # Sin los spans internos "http send/receive" de ASGI, que no aportan información
+  OTEL_PYTHON_ASGI_EXCLUDE_SPANS: "send,receive"
+  # Sin las series *_created de prometheus_client
+  PROMETHEUS_DISABLE_CREATED_SERIES: "true"
+
 services:
+  # ------------------------------------------------------------------ aplicación
   database:
     image: postgres:16
     container_name: smartcampus-database
@@ -7,7 +34,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     ports:
-      - "${DB_PUBLISHED_PORT:-5432}:5432"
+      - "${DB_PUBLISHED_PORT:-5433}:5432"
     volumes:
       - smartcampus-db-data:/var/lib/postgresql/data
       - ./app/database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -21,17 +48,24 @@ services:
     restart: unless-stopped
 
   backend:
-    build: ./app/backend
+    build:
+      context: ./app
+      dockerfile: backend/Dockerfile
     container_name: smartcampus-backend
     environment:
-      APP_ENV: ${APP_ENV:-development}
+      <<: *otel-env
+      OTEL_SERVICE_NAME: backend
       DB_HOST: database
       DB_PORT: 5432
       DB_NAME: ${DB_NAME}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
+      # Inyección de fallos (valores iniciales; se cambian en caliente con PUT /admin/fault)
+      ERROR_RATE: ${ERROR_RATE:-0}
+      LATENCY_MS: ${LATENCY_MS:-0}
+      FAULT_ADMIN_TOKEN: ${FAULT_ADMIN_TOKEN:-}
     ports:
-      - "${APP_PORT:-8000}:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     networks:
       - smartcampus-net
     depends_on:
@@ -42,22 +76,68 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 10s
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: ./app
+      dockerfile: gateway/Dockerfile
+    container_name: smartcampus-gateway
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: gateway
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    networks:
+      - smartcampus-net
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
   frontend:
     build: ./app/frontend
     container_name: smartcampus-frontend
     environment:
-      BACKEND_URL: http://backend:8000
+      BACKEND_URL: http://gateway:8080
     ports:
-      - "${FRONTEND_PORT:-8080}:80"
+      - "${FRONTEND_PORT:-8081}:80"
     networks:
       - smartcampus-net
     depends_on:
-      backend:
+      gateway:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
+
+  # ------------------------------------------------------------------ trazas
+  jaeger:
+    # 2.20.0: última versión con la API /api/services que usa la lista de verificación
+    # (desde la 2.21 solo existe /api/v3/services)
+    image: jaegertracing/jaeger:2.20.0
+    container_name: smartcampus-jaeger
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+    networks:
+      - smartcampus-net
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ observabilidad
+  # (Prometheus, node-exporter, cAdvisor, Alertmanager, Grafana, Loki, Fluent Bit)
 
 networks:
   smartcampus-net:

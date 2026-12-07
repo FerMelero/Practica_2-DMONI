@@ -1,6 +1,9 @@
 fastapi
 uvicorn[standard]
 psycopg[binary]
+prometheus-client
+opentelemetry-distro
+opentelemetry-exporter-otlp-proto-http
 pytest
 httpx
 ruff
