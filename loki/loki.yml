@@ -1,0 +1,57 @@
+# Loki en modo monolítico (un solo proceso): suficiente para un entorno de desarrollo.
+# Guarda índice y chunks en disco (volumen loki-data) y aplica la retención con el compactor.
+auth_enabled: false          # un solo inquilino ("fake")
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h            # la retención necesita índices diarios
+
+limits_config:
+  retention_period: 168h     # 7 días. Justificación en el README, "Decisiones"
+  # Las labels las decide Fluent Bit (app y env). Sin esto Loki 3 añadiría por su cuenta
+  # service_name y no se vería solo lo que configuramos.
+  discover_service_name: []
+  discover_log_levels: false
+  max_label_names_per_series: 5   # protección: un fallo de config no puede crear muchas labels
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+  compaction_interval: 10m
+
+# Ruler: evalúa reglas LogQL (loki/rules/) y manda las alertas al mismo Alertmanager.
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /etc/loki/rules
+  rule_path: /loki/rules-temp
+  alertmanager_url: http://alertmanager:9093
+  enable_api: true
+  evaluation_interval: 30s
+
+analytics:
+  reporting_enabled: false

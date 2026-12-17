@@ -1,0 +1,15 @@
+# Alertas basadas en logs (ruler de Loki). "fake" es el inquilino por defecto con auth_enabled: false.
+groups:
+  - name: smartcampus-logs
+    rules:
+      - alert: ErrorLogsBurst
+        # Más de 10 líneas de error en 5 minutos en un mismo servicio
+        expr: sum by (app) (count_over_time({env="development"} | json | level="error" [5m])) > 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.app }}: {{ $value }} líneas de error en los últimos 5 minutos"
+          runbook: >-
+            1) Panel "Logs de error y warning" (fila Logs): leer el msg y la excepción.
+            2) Pulsar TraceID en un log para abrir la traza en Jaeger y ver el span en ERROR.
