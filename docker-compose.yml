@@ -3,6 +3,7 @@
 # Flujo de una petición:  cliente -> gateway (:8080) -> backend (:8000) -> database
 # Métricas: Prometheus recoge /metrics de la app, node-exporter, cAdvisor y la propia pila
 # Alertas:  Prometheus (reglas) -> Alertmanager -> webhook
+# Logs:     stdout de gateway y backend -> Fluent Bit -> Loki
 # Trazas:   gateway y backend -> OTLP -> Jaeger
 #
 # Todas las variables tienen un valor por defecto (los de .env.example), así que el entorno
@@ -25,6 +26,16 @@ x-otel-env: &otel-env
   OTEL_PYTHON_ASGI_EXCLUDE_SPANS: "send,receive"
   # Sin las series *_created de prometheus_client
   PROMETHEUS_DISABLE_CREATED_SERIES: "true"
+
+# Los logs de gateway y backend van de Docker a Fluent Bit (driver fluentd). Docker conserva
+# además una copia local, así que "docker compose logs" sigue funcionando.
+x-logging-fluentbit: &logging-fluentbit
+  driver: fluentd
+  options:
+    fluentd-address: localhost:24224
+    fluentd-async: "true"          # la app arranca aunque Fluent Bit aún no esté listo
+    tag: smartcampus.{{.Name}}
+    env: OTEL_SERVICE_NAME,APP_ENV # pasan a ser las labels app y env en Loki
 
 services:
   # ------------------------------------------------------------------ aplicación
@@ -77,6 +88,8 @@ services:
     depends_on:
       database:
         condition: service_healthy
+      fluent-bit:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/db')"]
       interval: 10s
@@ -89,6 +102,7 @@ services:
       resources:
         limits:
           memory: 256m
+    logging: *logging-fluentbit
     restart: unless-stopped
 
   gateway:
@@ -117,6 +131,7 @@ services:
       resources:
         limits:
           memory: 256m
+    logging: *logging-fluentbit
     restart: unless-stopped
 
   frontend:
@@ -245,7 +260,34 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # ------------------------------------------------------------------ logs
+  loki:
+    image: grafana/loki:3.7.11
+    container_name: smartcampus-loki
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./loki/rules:/etc/loki/rules:ro
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - smartcampus-net
+    restart: unless-stopped
 
+  fluent-bit:
+    image: fluent/fluent-bit:5.2.2
+    container_name: smartcampus-fluent-bit
+    volumes:
+      - ./fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+    ports:
+      # Solo en el propio equipo: aquí es donde Docker entrega los logs de los contenedores
+      - "127.0.0.1:24224:24224"
+    networks:
+      - smartcampus-net
+    depends_on:
+      - loki
+    restart: unless-stopped
 
   # ------------------------------------------------------------------ trazas
 
@@ -275,3 +317,4 @@ volumes:
   smartcampus-db-data:
   prometheus-data:
   alertmanager-data:
+  loki-data:
