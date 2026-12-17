@@ -57,3 +57,9 @@ scrape_configs:
   - job_name: grafana
     static_configs:
       - targets: ["grafana:3000"]
+    # Grafana publica más de 6.000 series internas (la mitad de todo Prometheus) que no usa
+    # ningún panel ni alerta. Solo se guardan las de proceso, para ver si está viva y cuánto consume.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: grafana_build_info|process_(cpu_seconds_total|resident_memory_bytes|start_time_seconds)
+        action: keep

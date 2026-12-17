@@ -171,7 +171,7 @@
     },
     {
       "type": "stat",
-      "title": "SLO < 500 ms · últimos 5 min",
+      "title": "SLO < 500 ms (5 min)",
       "description": "Objetivo: 99 % de las peticiones al gateway por debajo de 500 ms. Rojo por debajo del 99 %.",
       "id": 3,
       "gridPos": {
@@ -240,7 +240,7 @@
     },
     {
       "type": "stat",
-      "title": "SLO < 500 ms · última hora",
+      "title": "SLO < 500 ms (1 h)",
       "description": "Mismo indicador en una ventana de 1 hora.",
       "id": 4,
       "gridPos": {
