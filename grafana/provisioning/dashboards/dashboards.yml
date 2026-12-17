@@ -1,0 +1,12 @@
+# Carga los dashboards JSON de grafana/dashboards/ (montado en /etc/grafana/dashboards).
+apiVersion: 1
+
+providers:
+  - name: smartcampus
+    folder: SmartCampus
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false        # el JSON del repositorio es la fuente de verdad
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
