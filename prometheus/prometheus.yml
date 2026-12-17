@@ -1,0 +1,46 @@
+# Prometheus de SmartCampus. Recoge métricas cada 15 s y evalúa las reglas de alert.rules.yml.
+# La retención se fija en docker-compose.yml (flags --storage.tsdb.retention.*).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    env: development
+
+rule_files:
+  - /etc/prometheus/alert.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # ---------------------------------------------------------- aplicación
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway:8080"]
+  - job_name: backend
+    static_configs:
+      - targets: ["backend:8000"]
+
+  # ---------------------------------------------------------- infraestructura
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["node-exporter:9100"]
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    # cAdvisor publica cientos de series por contenedor. Solo se guardan las que usan
+    # el dashboard y las alertas (CPU, memoria y su límite), para no inflar la TSDB.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|last_seen)
+        action: keep
+
+  # ---------------------------------------------------------- pila de observabilidad
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]

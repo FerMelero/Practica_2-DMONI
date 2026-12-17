@@ -1,0 +1,33 @@
+# Alertmanager de SmartCampus: agrupa las alertas y las entrega a un webhook local
+# (servicio "webhook" del compose; sus avisos se ven con: docker compose logs -f webhook).
+# Si hiciera falta Slack o correo, el secreto iría en un fichero (api_url_file o
+# auth_password_file), nunca escrito aquí.
+route:
+  receiver: equipo-warning
+  # Un solo aviso por alerta y servicio, aunque se disparen varias series a la vez.
+  group_by: ["alertname", "job"]
+  group_wait: 10s          # espera inicial para juntar alertas del mismo grupo
+  group_interval: 1m       # espera antes de avisar de cambios en un grupo ya notificado
+  repeat_interval: 2h      # recordatorio si la alerta sigue activa
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: equipo-critico
+      group_wait: 5s
+
+receivers:
+  - name: equipo-critico
+    webhook_configs:
+      - url: http://webhook:8080/critico
+        send_resolved: true
+  - name: equipo-warning
+    webhook_configs:
+      - url: http://webhook:8080/warning
+        send_resolved: true
+
+# Si un servicio está caído (AppDown), no se avisa además de sus avisos warning
+# (por ejemplo, su latencia): el aviso importante no queda enterrado entre otros.
+inhibit_rules:
+  - source_matchers: ['alertname="AppDown"']
+    target_matchers: ['severity="warning"']
+    equal: ["job"]
