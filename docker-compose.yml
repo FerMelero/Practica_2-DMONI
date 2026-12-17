@@ -5,6 +5,7 @@
 # Alertas:  Prometheus (reglas) -> Alertmanager -> webhook
 # Logs:     stdout de gateway y backend -> Fluent Bit -> Loki
 # Trazas:   gateway y backend -> OTLP -> otel-collector -> Jaeger
+# Grafana:  dashboards y fuentes de datos (Prometheus, Loki, Jaeger) por provisioning
 #
 # Todas las variables tienen un valor por defecto (los de .env.example), así que el entorno
 # arranca aunque no exista .env. Para contraseñas propias: cp .env.example .env y editarlo.
@@ -326,6 +327,40 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # ------------------------------------------------------------------ visualización
+  grafana:
+    image: grafana/grafana:13.3.3
+    container_name: smartcampus-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-cambia-esta-clave}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/smartcampus-golden-signals.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    networks:
+      - smartcampus-net
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      jaeger:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
 
 networks:
   smartcampus-net:
@@ -335,3 +370,4 @@ volumes:
   prometheus-data:
   alertmanager-data:
   loki-data:
+  grafana-data:

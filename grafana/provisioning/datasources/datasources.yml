@@ -1,0 +1,55 @@
+# Fuentes de datos creadas al arrancar Grafana (provisioning): cero clics.
+# Los uid son fijos porque los dashboards y los enlaces entre fuentes los usan.
+# En estos ficheros "$$" escribe un "$" literal (un solo "$" lo trataría Grafana como variable de entorno).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 15s          # = scrape_interval
+      httpMethod: POST
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+      # Correlación log -> traza: saca el trace_id de cada línea JSON y lo convierte en un
+      # enlace que abre esa traza en la fuente Jaeger (botón "Ver traza en Jaeger").
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '"trace_id":\s*"(\w+)"'
+          datasourceUid: jaeger
+          url: "$${__value.raw}"
+          urlDisplayLabel: Ver traza en Jaeger
+
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686
+    jsonData:
+      # Correlación traza -> logs: desde un span, botón "Logs for this span" con los logs
+      # de esa misma traza en Loki (de todos los servicios).
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: "-2m"
+        spanEndTimeShift: "2m"
+        customQuery: true
+        query: '{env=~".+"} |= "$${__trace.traceId}"'
+
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false
