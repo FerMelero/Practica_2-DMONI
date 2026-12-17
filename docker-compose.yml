@@ -1,10 +1,12 @@
 # SmartCampus + observabilidad. Arranque: docker compose up -d --build
 #
 # Flujo de una petición:  cliente -> gateway (:8080) -> backend (:8000) -> database
-# Trazas: gateway y backend -> OTLP -> jaeger (:16686 UI)
+# Métricas: Prometheus recoge /metrics de la app, node-exporter, cAdvisor y la propia pila
+# Alertas:  Prometheus (reglas) -> Alertmanager -> webhook
+# Trazas:   gateway y backend -> OTLP -> Jaeger
 #
-# La pila de métricas y logs (Prometheus, Grafana, Loki...) va en la sección
-# "observabilidad". Detalles en el README.
+# Todas las variables tienen un valor por defecto (los de .env.example), así que el entorno
+# arranca aunque no exista .env. Para contraseñas propias: cp .env.example .env y editarlo.
 
 x-otel-env: &otel-env
   APP_ENV: ${APP_ENV:-development}
@@ -30,9 +32,9 @@ services:
     image: postgres:16
     container_name: smartcampus-database
     environment:
-      POSTGRES_DB: ${DB_NAME}
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-smartcampus}
+      POSTGRES_USER: ${DB_USER:-smartcampus}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-cambia-esto}
     ports:
       - "${DB_PUBLISHED_PORT:-5433}:5432"
     volumes:
@@ -41,10 +43,14 @@ services:
     networks:
       - smartcampus-net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-smartcampus} -d ${DB_NAME:-smartcampus}"]
       interval: 5s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     restart: unless-stopped
 
   backend:
@@ -57,13 +63,13 @@ services:
       OTEL_SERVICE_NAME: backend
       DB_HOST: database
       DB_PORT: 5432
-      DB_NAME: ${DB_NAME}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-smartcampus}
+      DB_USER: ${DB_USER:-smartcampus}
+      DB_PASSWORD: ${DB_PASSWORD:-cambia-esto}
       # Inyección de fallos (valores iniciales; se cambian en caliente con PUT /admin/fault)
       ERROR_RATE: ${ERROR_RATE:-0}
       LATENCY_MS: ${LATENCY_MS:-0}
-      FAULT_ADMIN_TOKEN: ${FAULT_ADMIN_TOKEN:-}
+      FAULT_ADMIN_TOKEN: ${FAULT_ADMIN_TOKEN:-cambia-esto-tambien}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     networks:
@@ -77,6 +83,12 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    # Límite de memoria: evita que un fallo agote el equipo y permite medir la saturación
+    # (alerta ContainerHighMemory = uso / límite).
+    deploy:
+      resources:
+        limits:
+          memory: 256m
     restart: unless-stopped
 
   gateway:
@@ -101,6 +113,10 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
     restart: unless-stopped
 
   frontend:
@@ -120,9 +136,119 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 64m
     restart: unless-stopped
 
+  # ------------------------------------------------------------------ métricas
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: smartcampus-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Retención: lo primero que se alcance de las dos. Justificación en el README.
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+      - --web.enable-lifecycle   # permite recargar la config: curl -X POST localhost:9090/-/reload
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - smartcampus-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    container_name: smartcampus-node-exporter
+    command:
+      - --path.rootfs=/host
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - smartcampus-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9100/metrics"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.61.1
+    container_name: smartcampus-cadvisor
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --disable_metrics=advtcp,cpu_topology,cpuset,disk,diskIO,hugetlb,memory_numa,network,percpu,perf_event,process,referenced_memory,resctrl,sched,tcp,udp
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    networks:
+      - smartcampus-net
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ alertas
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    container_name: smartcampus-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "9093:9093"
+    networks:
+      - smartcampus-net
+    depends_on:
+      - webhook
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9093/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Receptor de las notificaciones de Alertmanager: escribe cada aviso (JSON) en su log.
+  # Ver los avisos: docker compose logs -f webhook
+  webhook:
+    image: mendhak/http-https-echo:43
+    container_name: smartcampus-webhook
+    environment:
+      LOG_IGNORE_PATH: /health
+      LOG_WITHOUT_NEWLINE: "true"
+    networks:
+      - smartcampus-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+
+
   # ------------------------------------------------------------------ trazas
+
   jaeger:
     # 2.20.0: última versión con la API /api/services que usa la lista de verificación
     # (desde la 2.21 solo existe /api/v3/services)
@@ -134,13 +260,18 @@ services:
       - "4318:4318"     # OTLP HTTP
     networks:
       - smartcampus-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:16686/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
-  # ------------------------------------------------------------------ observabilidad
-  # (Prometheus, node-exporter, cAdvisor, Alertmanager, Grafana, Loki, Fluent Bit)
 
 networks:
   smartcampus-net:
 
 volumes:
   smartcampus-db-data:
+  prometheus-data:
+  alertmanager-data:

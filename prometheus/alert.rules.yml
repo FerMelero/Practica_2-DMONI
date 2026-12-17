@@ -1,0 +1,102 @@
+# Reglas de alerta de SmartCampus. Cada regla lleva:
+#   for       tiempo que la condición debe mantenerse antes de avisar (evita picos sueltos)
+#   severity  critical (afecta ya al usuario) o warning (degradación, hay margen)
+#   summary   qué pasa, en una línea
+#   runbook   qué mirar primero y en qué panel del dashboard "SmartCampus · Golden Signals"
+groups:
+  # ------------------------------------------------------------------ síntomas (lo que nota el usuario)
+  - name: smartcampus-sintomas
+    rules:
+      - alert: AppDown
+        expr: up{job=~"gateway|backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} no responde a Prometheus desde hace más de 1 minuto"
+          description: "El scrape de {{ $labels.instance }} falla: el servicio está caído o no arranca."
+          runbook: >-
+            1) Panel "Servicios UP" (fila Resumen): ver qué servicio está en rojo.
+            2) docker compose ps y docker compose logs {{ $labels.job }}: ¿se reinicia, falla el healthcheck?
+            3) Si es el backend, comprobar la base de datos (panel "Errores en logs por servicio").
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"gateway|backend", status=~"5.."}[5m]))
+            /
+          sum by (job) (rate(http_requests_total{job=~"gateway|backend"}[5m]))
+            > 0.05
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value | humanizePercentage }} de respuestas 5xx en los últimos 5 min (umbral 5 %)"
+          description: "Más del 5 % de las peticiones de {{ $labels.job }} terminan en error de servidor."
+          runbook: >-
+            1) Panel "Tasa de errores 5xx" (fila Errores): ¿qué servicio empezó primero? Si el gateway da 502, el origen suele ser el backend.
+            2) Panel "Errores en logs por servicio" y "Logs de error y warning": abrir un log de error y pulsar TraceID para ver la traza en Jaeger.
+            3) En la traza, buscar el span en rojo (ERROR) y su excepción.
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(http_request_duration_seconds_bucket{job=~"gateway|backend"}[5m]))
+          ) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }}: p95 de latencia en {{ $value | humanizeDuration }} (umbral 500 ms)"
+          description: "El 5 % de las peticiones más lentas de {{ $labels.job }} tarda más de 500 ms."
+          runbook: >-
+            1) Panel "Latencia p50 / p95 / p99" (fila Latencia): ¿sube en el gateway y en el backend o solo en uno?
+            2) Panel "SLO: peticiones por debajo de 500 ms": cuánto presupuesto se está gastando.
+            3) En Jaeger, buscar trazas de {{ $labels.job }} con Min Duration 500ms y ver qué span se lleva el tiempo.
+
+  # ------------------------------------------------------------------ saturación (causas)
+  - name: smartcampus-saturacion
+    rules:
+      - alert: HostHighCpuUsage
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU del host al {{ $value | printf \"%.0f\" }} % durante más de 5 minutos (umbral 85 %)"
+          description: "El equipo que ejecuta los contenedores está saturado de CPU."
+          runbook: >-
+            1) Panel "CPU del host" (fila Saturación): ¿pico puntual o sostenido?
+            2) Panel "CPU por contenedor": qué contenedor consume más.
+            3) Si es la aplicación, cruzar con "Peticiones por segundo" para ver si es tráfico real.
+
+      - alert: ContainerHighMemory
+        expr: |
+          max by (name) (container_memory_working_set_bytes{name=~"smartcampus-.+"})
+            /
+          max by (name) (container_spec_memory_limit_bytes{name=~"smartcampus-.+"} > 0)
+            > 0.85
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.name }} usa el {{ $value | humanizePercentage }} de su límite de memoria (umbral 85 %)"
+          description: "Si llega al 100 %, Docker mata el contenedor (OOM) y el servicio se cae."
+          runbook: >-
+            1) Panel "Memoria por contenedor (% del límite)" (fila Saturación): ¿crece sin parar (fuga) o es un pico?
+            2) docker stats {{ $labels.name }} para confirmarlo en vivo.
+            3) Si es una fuga, reiniciar el contenedor y revisar los logs de ese servicio.
+
+  # ------------------------------------------------------------------ la propia pila de observabilidad
+  - name: observabilidad
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{job!~"gateway|backend"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "El target {{ $labels.job }} de Prometheus está caído"
+          description: "Sin {{ $labels.job }} se pierde una parte de la observabilidad (métricas, logs o trazas)."
+          runbook: >-
+            1) Prometheus, Status > Targets: leer el error del target {{ $labels.job }}.
+            2) docker compose logs {{ $labels.job }}.
