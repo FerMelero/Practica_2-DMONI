@@ -4,21 +4,22 @@
 # Métricas: Prometheus recoge /metrics de la app, node-exporter, cAdvisor y la propia pila
 # Alertas:  Prometheus (reglas) -> Alertmanager -> webhook
 # Logs:     stdout de gateway y backend -> Fluent Bit -> Loki
-# Trazas:   gateway y backend -> OTLP -> Jaeger
+# Trazas:   gateway y backend -> OTLP -> otel-collector -> Jaeger
 #
 # Todas las variables tienen un valor por defecto (los de .env.example), así que el entorno
 # arranca aunque no exista .env. Para contraseñas propias: cp .env.example .env y editarlo.
 
 x-otel-env: &otel-env
   APP_ENV: ${APP_ENV:-development}
-  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
   OTEL_TRACES_EXPORTER: otlp
   OTEL_METRICS_EXPORTER: none
   OTEL_LOGS_EXPORTER: none
-  # Muestreo: 100 % en desarrollo (OTEL_TRACES_SAMPLER_ARG=1.0). Ver README, "Decisiones".
+  # La aplicación envía el 100 % de las trazas; el muestreo se decide en el otel-collector
+  # (TRACE_SAMPLING_PERCENTAGE). Ver README, "Decisiones".
   OTEL_TRACES_SAMPLER: parentbased_traceidratio
-  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
+  OTEL_TRACES_SAMPLER_ARG: "1.0"
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${APP_ENV:-development}
   # /metrics y /health no generan trazas (ruido)
   OTEL_PYTHON_FASTAPI_EXCLUDED_URLS: "metrics,health"
@@ -89,6 +90,8 @@ services:
       database:
         condition: service_healthy
       fluent-bit:
+        condition: service_started
+      otel-collector:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/db')"]
@@ -290,6 +293,22 @@ services:
     restart: unless-stopped
 
   # ------------------------------------------------------------------ trazas
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    container_name: smartcampus-otel-collector
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      TRACE_SAMPLING_PERCENTAGE: ${TRACE_SAMPLING_PERCENTAGE:-100}
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+    networks:
+      - smartcampus-net
+    depends_on:
+      - jaeger
+    restart: unless-stopped
 
   jaeger:
     # 2.20.0: última versión con la API /api/services que usa la lista de verificación
@@ -298,8 +317,6 @@ services:
     container_name: smartcampus-jaeger
     ports:
       - "16686:16686"   # UI
-      - "4317:4317"     # OTLP gRPC
-      - "4318:4318"     # OTLP HTTP
     networks:
       - smartcampus-net
     healthcheck:

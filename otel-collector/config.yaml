@@ -1,0 +1,59 @@
+# OpenTelemetry Collector entre la aplicación y Jaeger.
+#   gateway / backend --OTLP--> collector (muestreo + batch) --OTLP--> jaeger
+# Así la aplicación no depende del backend de trazas: cambiar Jaeger por otro (Tempo,
+# un SaaS...) o el muestreo se hace aquí, sin tocar ni reiniciar la aplicación.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Protege al collector: si se acerca al límite, rechaza datos en vez de morir por OOM.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  # Muestreo en cabeza por trace_id: el mismo trace_id da siempre la misma decisión,
+  # así gateway y backend conservan o descartan juntos la misma traza.
+  # 100 % en desarrollo (TRACE_SAMPLING_PERCENTAGE en .env). Producción: ver README, "Decisiones".
+  probabilistic_sampler:
+    sampling_percentage: ${env:TRACE_SAMPLING_PERCENTAGE}
+  # Agrupa spans y los envía en lotes: menos llamadas de red a Jaeger.
+  # (Las versiones recientes del collector recomiendan el batching del propio exporter;
+  # se mantiene el procesador batch porque es el que se ve en el tema 12 y sigue soportado.)
+  batch:
+    send_batch_size: 512
+    timeout: 2s
+
+exporters:
+  otlp_grpc/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, probabilistic_sampler, batch]
+      exporters: [otlp_grpc/jaeger]
+  telemetry:
+    logs:
+      level: warn
+    # Métricas propias del collector (spans recibidos, descartados, exportados) para Prometheus
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
